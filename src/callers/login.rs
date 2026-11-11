@@ -43,6 +43,23 @@ pub mod request {
             }
         }
     }
+
+    pub mod update_user_profile {
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+        pub struct UpdateUserProfileRequest {
+            pub user_id: uuid::Uuid,
+            pub firstname: String,
+            pub lastname: String,
+        }
+
+        impl UpdateUserProfileRequest {
+            pub fn is_valid(&self) -> bool {
+                !self.user_id.is_nil() && !self.firstname.is_empty() && !self.lastname.is_empty()
+            }
+        }
+    }
 }
 
 pub mod response {
@@ -85,6 +102,16 @@ pub mod response {
 
         #[derive(Default, Deserialize, Serialize, utoipa::ToSchema)]
         pub struct GetUserProfileResponse {
+            pub message: String,
+            pub data: Vec<simodels::user::UserProfile>,
+        }
+    }
+
+    pub mod update_user_profile {
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Default, Deserialize, Serialize, utoipa::ToSchema)]
+        pub struct UpdateUserProfileResponse {
             pub message: String,
             pub data: Vec<simodels::user::UserProfile>,
         }
@@ -438,6 +465,83 @@ pub mod endpoint {
                 }
                 Err(err) => {
                     response.message = err.to_string();
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(response),
+                    )
+                }
+            }
+        }
+    }
+
+    #[utoipa::path(
+        put,
+        path = super::super::endpoints::UPDATE_USER_PROFILE,
+        request_body(
+            content = super::request::update_user_profile::UpdateUserProfileRequest,
+            description = "Update user profile",
+            content_type = "application/json"
+            ),
+        responses(
+            (status = 200, description = "User profile updated successfully", body = super::response::update_user_profile::UpdateUserProfileResponse),
+            (status = 400, description = "Invalid", body = super::response::update_user_profile::UpdateUserProfileResponse),
+            (status = 500, description = "Failure", body = super::response::update_user_profile::UpdateUserProfileResponse)
+        )
+    )]
+    pub async fn update_user_profile(
+        axum::Extension(pool): axum::Extension<sqlx::PgPool>,
+        axum::Json(payload): axum::Json<
+            super::request::update_user_profile::UpdateUserProfileRequest,
+        >,
+    ) -> (
+        axum::http::StatusCode,
+        axum::Json<super::response::update_user_profile::UpdateUserProfileResponse>,
+    ) {
+        let mut response =
+            super::response::update_user_profile::UpdateUserProfileResponse::default();
+        if !payload.is_valid() {
+            response.message = "Invalid".to_string();
+            (axum::http::StatusCode::BAD_REQUEST, axum::Json(response))
+        } else {
+            let user_id = payload.user_id;
+            match repo::user::get_with_id(&pool, &user_id).await {
+                Ok(user) => {
+                    let firstname = payload.firstname;
+                    let lastname = payload.lastname;
+
+                    if firstname == user.firstname && lastname == user.lastname {
+                        (axum::http::StatusCode::NOT_MODIFIED, axum::Json(response))
+                    } else {
+                        match repo::user::update_user_profile(
+                            &pool, &user_id, &firstname, &lastname,
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                let user_profile = simodels::user::UserProfile {
+                                    firstname,
+                                    lastname,
+                                    username: user.username,
+                                    email: user.email,
+                                };
+                                response.message = "SUCCESSFUL".to_string();
+                                response.data.push(user_profile);
+                                (axum::http::StatusCode::OK, axum::Json(response))
+                            }
+                            Err(err) => {
+                                eprintln!("Error: {err:?}");
+                                response.message = "ERROR - Updating user profile".to_string();
+                                (
+                                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    axum::Json(response),
+                                )
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Error: {err:?}");
+                    response.message = "ERROR".to_string();
                     (
                         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                         axum::Json(response),
